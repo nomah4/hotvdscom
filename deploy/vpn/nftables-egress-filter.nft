@@ -1,0 +1,67 @@
+#!/usr/sbin/nft -f
+# Фильтр исходящего трафика на VPN-экзите.
+#
+# Причина: abuse-репорты HOSTKEY 2026-09-03 по 167.179.34.13 и .31
+# (SMTP credential stuffing и веб-брутфорс через hysteria).
+#
+# Отдельная таблица, а не /etc/nftables.conf: штатный конфиг Ubuntu начинается
+# с `flush ruleset`, а он снёс бы цепочки Docker на этих же хостах.
+#
+# Имена цепочек не `output`/`fwd`: `fwd` — зарезервированное слово nftables.
+
+table inet egress_filter
+delete table inet egress_filter
+
+table inet egress_filter {
+    # Почта: единственное, что реально порождает abuse-репорты со спамом.
+    set tcp_mail {
+        type inet_service
+        elements = { 25, 465, 587, 2525 }
+    }
+
+    # Windows-сервисы и типовые цели сетевого скана.
+    set tcp_scan {
+        type inet_service
+        elements = {
+            21,          # FTP
+            23,          # Telnet
+            135,         # MS RPC
+            137, 138, 139,  # NetBIOS
+            389, 636,    # LDAP / LDAPS
+            445,         # SMB
+            1433, 1434,  # MSSQL
+            3389,        # RDP
+            5060, 5061,  # SIP
+            5900, 5901,  # VNC
+            5985, 5986   # WinRM
+        }
+    }
+
+    # UDP: NetBIOS/SMB/RDP плюс классические усилители DDoS.
+    set udp_scan {
+        type inet_service
+        elements = {
+            7, 17, 19,   # echo / qotd / chargen — амплификация
+            137, 138, 139, 445,
+            161, 162,    # SNMP
+            1900,        # SSDP
+            3389,
+            5060, 5061,
+            11211        # memcached
+        }
+    }
+
+    chain egress {
+        type filter hook output priority filter - 10; policy accept;
+        tcp dport @tcp_mail counter drop
+        tcp dport @tcp_scan counter drop
+        udp dport @udp_scan counter drop
+    }
+
+    chain relay {
+        type filter hook forward priority filter - 10; policy accept;
+        tcp dport @tcp_mail counter drop
+        tcp dport @tcp_scan counter drop
+        udp dport @udp_scan counter drop
+    }
+}
